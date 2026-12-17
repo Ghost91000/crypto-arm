@@ -256,6 +256,10 @@ const r=t("./gostRandom"),i=t("./gostDigest"),o=n.crypto||n.msCrypto,s=n.ArrayBu
           Выбери до 5 файлов или перетащи сюда (PDF — встроенная подпись, остальные — открепленная .sig)
         </label>
         <div id="docList" class="docList"></div>
+        <label style="display:flex;align-items:flex-start;gap:8px;margin-top:14px;font-size:13px;color:var(--ink);cursor:pointer">
+          <input type="checkbox" id="detachedMode" style="width:16px;height:16px;margin:2px 0 0;accent-color:var(--seal);cursor:pointer">
+          <span>Открепленная подпись <b>.sig</b> (CAdES-BES) — файл не меняется: без встраивания в PDF и без штампа</span>
+        </label>
       </div>
     </section>
 
@@ -282,7 +286,7 @@ const r=t("./gostRandom"),i=t("./gostDigest"),o=n.crypto||n.msCrypto,s=n.ArrayBu
       </div>
     </section>
 
-    <section>
+    <section id="stampSection">
       <div class="head"><span>3 · Оттиск</span><span id="stampNote" class="note" style="margin:0;font-size:11px;text-transform:none;letter-spacing:0">только для PDF</span></div>
       <div class="body">
         <div class="note" style="margin-top:0">Отметка формируется по ГОСТ Р 7.0.97: заголовок, номер сертификата, владелец, срок действия, дата подписания. Место на странице — перетащи штамп мышкой прямо на превью документа.</div>
@@ -1745,6 +1749,9 @@ function downloadBlob(blob, name){
   URL.revokeObjectURL(url);
 }
 
+// открепленная подпись .sig (CAdES-BES): файл не меняется — ни встраивания, ни штампа
+const isDetached = () => $('detachedMode').checked;
+
 async function signDetachedFile(c, bytes){
   await ensurePlugin();
   const cp = window.cadesplugin;
@@ -1781,7 +1788,7 @@ async function sign(){
       const c=certList[ci];
       try{
         log(`— файл «${d.name}», подпись ${ci+1}/${certList.length} (${cn(c.subject)}) —`,'dim');
-        if(d.isPdf){
+        if(d.isPdf && !isDetached()){
           d.bytes = await signOnce(c, d.bytes, d.signCount);
           d.signCount++;
         } else {
@@ -1852,7 +1859,7 @@ function renderDocList(){
     <div class="docItem">
       <div class="docInfo">
         <div class="who">${d.name}</div>
-        <div class="meta">${d.isPdf ? `подписей: ${d.signCount}` : 'открепленная подпись (.sig)'}</div>
+        <div class="meta">${d.isPdf && !isDetached() ? `подписей: ${d.signCount}` : 'открепленная подпись (.sig)'}</div>
       </div>
       <div class="docActions">
         ${d.isPdf ? `<button type="button" class="ghost verifyBtn" data-i="${i}" style="padding:4px 10px;font-size:12px">Проверить</button>` : ''}
@@ -2001,21 +2008,29 @@ $('detSigFile').onchange=e=>{
 
 function refreshSignBtn(){
   const ok = docs.length>0 && selected.size>0;
+  const det = $('detachedMode').checked;
   $('sign').disabled=!ok;
   const hasPdf = docs.some(d=>d.isPdf);
   const hasOther = docs.some(d=>!d.isPdf);
   const totalSigs = docs.filter(d=>d.isPdf).reduce((n,d)=>n+d.signCount,0);
-  const label = docs.length>1 ? `Подписать ${docs.length} файла`
+  const label = det ? 'Подписать (открепленная подпись .sig)'
+    : docs.length>1 ? `Подписать ${docs.length} файла`
     : hasPdf && totalSigs>0 ? 'Добавить ещё одну подпись'
     : hasPdf ? 'Подписать и встроить в PDF'
     : 'Подписать (открепленная подпись)';
   $('sign').textContent = label;
-  $('signHint').textContent = ok ? (hasOther && !hasPdf ? 'результат — архив .zip с файлом и .sig' : '')
+  $('signHint').textContent = ok ? ((det || (hasOther && !hasPdf)) ? 'результат — архив .zip: файлы и .sig рядом' : '')
     : (docs.length===0 ? 'нужен хотя бы один файл'
-      : totalSigs>0 ? 'документ уже подписан — отметь ещё сертификат(ы), чтобы подписать снова'
+      : (!det && totalSigs>0) ? 'документ уже подписан — отметь ещё сертификат(ы), чтобы подписать снова'
                     : 'нужен хотя бы один выбранный сертификат');
 }
 $('sign').onclick=sign;
+$('detachedMode').onchange=()=>{
+  $('stampSection').hidden = isDetached();
+  renderDocList();
+  refreshSignBtn();
+  if (isDetached()) log('режим: открепленная подпись .sig (CAdES-BES) — файл не изменяется','dim');
+};
 $('reload').onclick=loadCerts;
 $('reason').addEventListener('input',()=>{});
 
