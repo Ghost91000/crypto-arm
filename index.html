@@ -252,8 +252,8 @@ const r=t("./gostRandom"),i=t("./gostDigest"),o=n.crypto||n.msCrypto,s=n.ArrayBu
       <div class="head"><span>1 · Документ</span><span id="docCount">не выбран</span></div>
       <div class="body">
         <label class="file" id="drop">
-          <input type="file" id="pdf" multiple>
-          Выбери до 5 файлов или перетащи сюда (PDF — встроенная подпись, остальные — открепленная .sig)
+          <input type="file" id="pdf">
+          <span id="dropHint">Выбери PDF или перетащи сюда — встроенная подпись со штампом (один файл)</span>
         </label>
         <div id="docList" class="docList"></div>
         <label style="display:flex;align-items:flex-start;gap:8px;margin-top:14px;font-size:13px;color:var(--ink);cursor:pointer">
@@ -451,7 +451,8 @@ const log = (m, cls='') => {
   el.scrollTop = el.scrollHeight;
 };
 
-const MAX_DOCS = 5;          // сколько файлов можно подписать за один заход
+const MAX_DOCS = 50;          // файлов за заход в режиме открепленной подписи (со штампом — один)
+const MAX_TOTAL_BYTES = 150*1024*1024; // суммарный вес файлов за заход — чтобы не съесть память на обычном ПК
 let docs = [];                // [{name, baseName, bytes, signCount}] — каждый файл со своим счётчиком подписей
 let certs = [];              // [{cert, subject, serialHex, from, to, oid}]
 let selected = new Set();    // индексы выбранных сертификатов — подписываем каждым по очереди
@@ -1751,6 +1752,9 @@ function downloadBlob(blob, name){
 
 // открепленная подпись .sig (CAdES-BES): файл не меняется — ни встраивания, ни штампа
 const isDetached = () => $('detachedMode').checked;
+const maxDocs = () => isDetached() ? MAX_DOCS : 1;
+const DETACHED_HINT = 'Выбери до ' + MAX_DOCS + ' файлов или перетащи сюда — каждому рядом ляжет .sig';
+const EMBEDDED_HINT = 'Выбери PDF или перетащи сюда — встроенная подпись со штампом (один файл)';
 
 async function signDetachedFile(c, bytes){
   await ensurePlugin();
@@ -1851,7 +1855,7 @@ function errText(e){
 
 // ---------- ввод файлов (PDF или любой файл для открепленной подписи) ----------
 function renderDocList(){
-  $('docCount').textContent = docs.length ? `${docs.length}/${MAX_DOCS} файл(ов)` : 'не выбран';
+  $('docCount').textContent = docs.length ? `${docs.length}/${maxDocs()} файл(ов)` : 'не выбран';
   const list = $('docList');
   refreshPlace().catch(()=>{});
   if (!docs.length){ list.innerHTML=''; return; }
@@ -1874,17 +1878,35 @@ function renderDocList(){
   });
 }
 
+let pendingCount=0, pendingBytes=0; // выбранные, но ещё не дочитанные FileReader'ом файлы
+
 function loadFiles(fileList){
   const files=[...fileList].filter(f=>f);
   if (!files.length) return;
-  const room = MAX_DOCS-docs.length;
-  if (room<=0){ log(`лимит ${MAX_DOCS} файлов достигнут — убери что-то из списка, чтобы добавить новый`,'err'); return; }
-  const toLoad = files.slice(0,room);
-  if (files.length>toLoad.length) log(`выбрано ${files.length}, загружено только ${toLoad.length} — лимит ${MAX_DOCS} файлов за раз`,'err');
+  const limit = maxDocs();
+  const room = limit - docs.length - pendingCount;
+  if (room<=0){
+    log(limit===1
+      ? 'со штампом — один файл за заход; для пакета поставь галочку «Открепленная подпись .sig»'
+      : `лимит ${limit} файлов достигнут — убери что-то из списка, чтобы добавить новый`,'err');
+    return;
+  }
+  let total = pendingBytes + docs.reduce((n,d)=>n+d.bytes.length,0);
+  const before = total;
+  const toLoad = [];
+  for (const f of files){
+    if (toLoad.length>=room) break;
+    if (total+f.size>MAX_TOTAL_BYTES) continue;
+    toLoad.push(f); total += f.size;
+  }
+  pendingCount += toLoad.length; pendingBytes += total - before;
+  if (files.length>toLoad.length) log(`выбрано ${files.length}, добавлено ${toLoad.length} — ` +
+    (toLoad.length+docs.length>=limit ? `лимит ${limit} файлов` : `суммарный вес больше ${MAX_TOTAL_BYTES/1048576} МБ`),'err');
   toLoad.forEach(file=>{
     const isPdf = /\.pdf$/i.test(file.name);
     const r=new FileReader();
     r.onload=async ()=>{
+      pendingCount--; pendingBytes -= file.size;
       const bytes=new Uint8Array(r.result);
       if(isPdf){
         const existing = await countExistingStamps(bytes);
@@ -2026,11 +2048,19 @@ function refreshSignBtn(){
 }
 $('sign').onclick=sign;
 $('detachedMode').onchange=()=>{
-  $('stampSection').hidden = isDetached();
+  const det = isDetached();
+  $('stampSection').hidden = det;
+  $('pdf').multiple = det;
+  $('dropHint').textContent = det ? DETACHED_HINT : EMBEDDED_HINT;
+  if (!det && docs.length>1){
+    docs.length = 1;
+    log(`со штампом — один файл; оставлен «${docs[0].name}»`,'err');
+  }
   renderDocList();
   refreshSignBtn();
-  if (isDetached()) log('режим: открепленная подпись .sig (CAdES-BES) — файл не изменяется','dim');
+  if (det) log('режим: открепленная подпись .sig (CAdES-BES) — файл не изменяется','dim');
 };
+$('pdf').multiple = isDetached();
 $('reload').onclick=loadCerts;
 $('reason').addEventListener('input',()=>{});
 
